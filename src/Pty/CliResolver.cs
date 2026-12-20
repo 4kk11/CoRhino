@@ -33,17 +33,70 @@ namespace CoRhino.Pty
 
         static (string?, string[], string?) ResolveUnix(IAgentCli cli)
         {
-            string? cliPath = RunLoginShell($"command -v {cli.BinaryName} || which {cli.BinaryName}");
-            string? loginPath = RunLoginShell("echo -n \"$PATH\"");
+            // The probes run in the USER's login shell, not a fixed /bin/bash:
+            // a GUI-launched Rhino (Dock / Finder / `open`) inherits launchd's
+            // bare PATH, and the user's PATH lines live in THEIR shell's
+            // profile — ~/.zprofile on the default macOS zsh, which bash -l
+            // never reads. With bash, only CLIs that happen to sit at a
+            // well-known path resolved (claude at ~/.local/bin); Homebrew's
+            // codex and volta's pi greyed out.
+            string? cliPath = LastLine(RunLoginShell($"command -v {cli.BinaryName} || which {cli.BinaryName}"));
+            // `command -v` prints an alias / function definition or a bare
+            // name for non-file commands — only an existing absolute path is
+            // spawnable.
+            if (cliPath != null && !(Path.IsPathRooted(cliPath) && File.Exists(cliPath))) cliPath = null;
+            // printenv, not echo "$PATH": fish expands a quoted list variable
+            // space-joined.
+            string? loginPath = LastLine(RunLoginShell("printenv PATH"));
             // The official native installers drop the binary into a well-known
-            // dir (~/.local/bin) but write their PATH line to the USER's shell
-            // profile — .zprofile/.zshrc on the default macOS zsh — which the
-            // bash -lc probe above never reads. Without the adapter's well-known
-            // probe a just-completed native install (the setup view's whole
-            // point) would still resolve as missing.
+            // dir (~/.local/bin) and write their PATH line to the user's shell
+            // profile. A login shell normally sees it; the well-known probe
+            // still covers profiles that only set PATH for interactive shells.
             cliPath ??= cli.WellKnownBinaryPaths.FirstOrDefault(File.Exists);
             return (cliPath, Array.Empty<string>(), loginPath);
         }
+
+        /// <summary>
+        /// The user's login shell: $SHELL when it names an existing file (a
+        /// terminal-launched Rhino), else the account's UserShell from the
+        /// directory service (a GUI-launched Rhino may have no $SHELL), else
+        /// zsh (the macOS default) or bash. Resolved once per process.
+        /// </summary>
+        public static string LoginShell => LoginShellLazy.Value;
+
+        static readonly Lazy<string> LoginShellLazy = new(() =>
+        {
+            var env = Environment.GetEnvironmentVariable("SHELL");
+            if (!string.IsNullOrEmpty(env) && Path.IsPathRooted(env) && File.Exists(env)) return env;
+            try
+            {
+                var psi = new ProcessStartInfo("/usr/bin/dscl")
+                {
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+                psi.ArgumentList.Add(".");
+                psi.ArgumentList.Add("-read");
+                psi.ArgumentList.Add("/Users/" + Environment.UserName);
+                psi.ArgumentList.Add("UserShell");
+                var output = RunCaptured(psi, 3000);
+                // "UserShell: /bin/zsh"
+                var shell = output?.Split(':', 2).ElementAtOrDefault(1)?.Trim();
+                if (!string.IsNullOrEmpty(shell) && Path.IsPathRooted(shell) && File.Exists(shell)) return shell!;
+            }
+            catch
+            {
+                // fall through to the defaults
+            }
+            return File.Exists("/bin/zsh") ? "/bin/zsh" : "/bin/bash";
+        });
+
+        // Profiles may print banners before the probe's own output — the
+        // answer is the last non-empty line.
+        static string? LastLine(string? output) =>
+            output?.Split('\n').Select(l => l.Trim()).LastOrDefault(l => l.Length > 0);
 
         static (string?, string[], string?) ResolveWindows(IAgentCli cli)
         {
@@ -190,25 +243,40 @@ namespace CoRhino.Pty
         {
             try
             {
-                var psi = new ProcessStartInfo
+                var psi = new ProcessStartInfo(LoginShell)
                 {
-                    FileName = "/bin/bash",
-                    Arguments = $"-lc \"{command.Replace("\"", "\\\"")}\"",
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
                     UseShellExecute = false,
                     CreateNoWindow = true,
                 };
-                using var proc = Process.Start(psi);
-                if (proc == null) return null;
-                var stdout = proc.StandardOutput.ReadToEnd().Trim();
-                proc.WaitForExit(3000);
-                return string.IsNullOrEmpty(stdout) ? null : stdout;
+                psi.ArgumentList.Add("-lc");
+                psi.ArgumentList.Add(command);
+                return RunCaptured(psi, 5000);
             }
             catch
             {
                 return null;
             }
+        }
+
+        // Run to completion with a deadline (a profile that blocks must not
+        // hang the probe forever); stderr is drained so a chatty profile
+        // can't fill the pipe and stall the child. Null on timeout / no output.
+        static string? RunCaptured(ProcessStartInfo psi, int timeoutMs)
+        {
+            using var proc = Process.Start(psi);
+            if (proc == null) return null;
+            var stdout = proc.StandardOutput.ReadToEndAsync();
+            _ = proc.StandardError.ReadToEndAsync();
+            if (!proc.WaitForExit(timeoutMs))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                Log.Write($"[CoRhino] {psi.FileName} probe timed out after {timeoutMs} ms.");
+                return null;
+            }
+            var text = stdout.Result.Trim();
+            return string.IsNullOrEmpty(text) ? null : text;
         }
     }
 }

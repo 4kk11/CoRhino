@@ -654,7 +654,9 @@ namespace CoRhino.Panel
                 {
                     var cwd = Workspace.EnsureWorkspace();
                     var isWindows = RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
-                    var app = isWindows ? "cmd.exe" : "/bin/bash";
+                    // The user's own login shell (zsh on stock macOS), same one
+                    // CliResolver probes with.
+                    var app = isWindows ? "cmd.exe" : CliResolver.LoginShell;
                     var shellArgs = isWindows ? Array.Empty<string>() : new[] { "-l" };
                     await tab.Session.StartAsync(app, shellArgs, cwd).ConfigureAwait(false);
                     Log.Write($"[CoRhino] {app} spawned in {cwd} ({tab.AgentId}).");
