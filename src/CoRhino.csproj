@@ -98,6 +98,16 @@
     <Copy SourceFiles="@(CcPluginFiles)" DestinationFolder="$(TargetDir)cc-plugin/%(RecursiveDir)" SkipUnchangedFiles="true" />
   </Target>
 
+  <!-- Ship the bundled pi extension (registers this tab's RhinoMCP server and
+       reports busy/waiting/idle) next to the assembly. PiCli passes it to pi via
+       -e at spawn; pi loads the .ts source directly, so there is no build step. -->
+  <Target Name="CopyPiExtension">
+    <ItemGroup>
+      <PiExtensionFiles Include="$(MSBuildProjectDirectory)/../pi-extension/**/*.*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(PiExtensionFiles)" DestinationFolder="$(TargetDir)pi-extension/%(RecursiveDir)" SkipUnchangedFiles="true" />
+  </Target>
+
   <!-- Collected once, outside PostBuild: PostBuild is target-batched over
        PluginDest, and an ItemGroup inside a batched target would append the same
        files again on every batch. -->
@@ -111,7 +121,7 @@
        $(PluginDestDir) bound to that single path. (Outputs without Inputs only
        drives batching — it does not enable up-to-date skipping.) -->
   <Target Name="PostBuild" AfterTargets="PostBuildEvent"
-          DependsOnTargets="FlattenNativeLibs;CopyWebUi;CopyCcPlugin;CollectPluginFiles"
+          DependsOnTargets="FlattenNativeLibs;CopyWebUi;CopyCcPlugin;CopyPiExtension;CollectPluginFiles"
           Outputs="%(PluginDest.Identity)">
     <PropertyGroup>
       <PluginDestDir>%(PluginDest.Identity)</PluginDestDir>

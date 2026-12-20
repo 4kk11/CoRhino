@@ -158,8 +158,8 @@ namespace CoRhino.Panel
         /// <summary>&lt;workspace&gt;/.codex/skills — codex's second project-skills root, linked onto the bundled cc-plugin skills.</summary>
         static string CodexBundledSkillsLinkPath => Path.Combine(WorkspaceRoot, ".codex", "skills");
 
-        /// <summary>The bundled cc-plugin's skills dir next to the assembly (what claude mounts via --plugin-dir).</summary>
-        static string BundledSkillsDir => Path.Combine(
+        /// <summary>The bundled cc-plugin's skills dir next to the assembly (what claude mounts via --plugin-dir, pi via --skill).</summary>
+        internal static string BundledSkillsDir => Path.Combine(
             Path.GetDirectoryName(typeof(Workspace).Assembly.Location) ?? string.Empty,
             "cc-plugin", "skills");
 
@@ -207,12 +207,16 @@ namespace CoRhino.Panel
             }
         }
 
-        /// <summary>Whether codex sessions actually mount the user skill store (see IsOurLink).</summary>
-        public static bool CodexUserSkillsLinkActive() =>
+        /// <summary>
+        /// Whether codex/pi sessions actually mount the user skill store (see
+        /// IsOurLink). Pi discovers &lt;cwd&gt;/.agents/skills too (as a trusted
+        /// project resource), so the link codex needs serves both.
+        /// </summary>
+        public static bool WorkspaceUserSkillsLinkActive() =>
             IsOurLink(CodexUserSkillsLinkPath, Path.Combine(UserSkillsRoot, "skills"));
 
         /// <summary>Whether codex sessions actually mount the bundled cc-plugin skills (see IsOurLink).</summary>
-        public static bool CodexBundledSkillsLinkActive() =>
+        public static bool WorkspaceBundledSkillsLinkActive() =>
             IsOurLink(CodexBundledSkillsLinkPath, BundledSkillsDir);
 
         // True only when the entry is OUR symlink onto the expected target —
@@ -267,6 +271,90 @@ namespace CoRhino.Panel
             return path;
         }
 
+        // ------------------------------------------------------------------
+        // pi wiring (see PiCli for the isolation design)
+
+        /// <summary>The bundled pi extension next to the assembly (MCP registration + status reporting).</summary>
+        internal static string BundledPiExtensionPath => Path.Combine(
+            Path.GetDirectoryName(typeof(Workspace).Assembly.Location) ?? string.Empty,
+            "pi-extension", "corhino.ts");
+
+        /// <summary>pi's config dir: PI_CODING_AGENT_DIR when set (pi honors it too), else ~/.pi/agent.</summary>
+        static string PiAgentDir
+        {
+            get
+            {
+                var env = Environment.GetEnvironmentVariable("PI_CODING_AGENT_DIR");
+                if (!string.IsNullOrWhiteSpace(env)) return env!;
+                return Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".pi", "agent");
+            }
+        }
+
+        /// <summary>
+        /// Where pi sessions of the shared workspace live: pi's own default for
+        /// that cwd (&lt;agentDir&gt;/sessions/--&lt;cwd&gt;--/, the encoding of pi's
+        /// session-manager: drop the leading separator, '/', '\' and ':' become
+        /// '-'). Passed to pi explicitly via --session-dir so the catalog and pi
+        /// agree even when the user set a custom sessionDir; and since it is
+        /// pi's default, `pi -r` run by hand in the workspace finds them too.
+        /// </summary>
+        public static string PiSessionsDir
+        {
+            get
+            {
+                var cwd = WorkspaceRoot;
+                var trimmed = cwd.Length > 0 && (cwd[0] == '/' || cwd[0] == '\\') ? cwd.Substring(1) : cwd;
+                var slug = "--" + trimmed.Replace('/', '-').Replace('\\', '-').Replace(':', '-') + "--";
+                return Path.Combine(PiAgentDir, "sessions", slug);
+            }
+        }
+
+        /// <summary>&lt;workspace&gt;/.pi/mcp.json — CoRhino-owned, derived (rewritten per pi spawn).</summary>
+        static string PiProjectMcpPath => Path.Combine(WorkspaceRoot, ".pi", "mcp.json");
+
+        static readonly object PiMcpGate = new();
+
+        /// <summary>
+        /// Rewrite &lt;workspace&gt;/.pi/mcp.json so every server in the user's
+        /// ~/.pi/agent/mcp.json is disabled for pi sessions in the workspace
+        /// ("name": { "enabled": false } — pi's documented project override).
+        /// Only names that really exist are written: an override for a name the
+        /// user config lacks is a config error. The file is the same for every
+        /// pi tab of every panel (no per-agent values — those travel in the
+        /// extension's flags), so concurrent spawns writing it is harmless; the
+        /// temp+move keeps readers from seeing a torn file. Unreadable user
+        /// config → an empty override list (servers stay enabled, logged).
+        /// </summary>
+        public static void EnsurePiMcpOverrides()
+        {
+            var overrides = new JsonObject();
+            var userConfig = Path.Combine(PiAgentDir, "mcp.json");
+            try
+            {
+                if (File.Exists(userConfig) &&
+                    JsonNode.Parse(File.ReadAllText(userConfig)) is JsonObject root &&
+                    root["mcpServers"] is JsonObject servers)
+                {
+                    foreach (var (name, _) in servers)
+                        overrides[name] = new JsonObject { ["enabled"] = false };
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Write($"[CoRhino] pi mcp.json unreadable (its servers stay enabled in pi tabs): {ex.GetType().Name}: {ex.Message}");
+            }
+
+            var config = new JsonObject { ["mcpServers"] = overrides };
+            lock (PiMcpGate)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(PiProjectMcpPath)!);
+                var tmp = PiProjectMcpPath + $".{Guid.NewGuid():N}.tmp";
+                File.WriteAllText(tmp, config.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+                File.Move(tmp, PiProjectMcpPath, overwrite: true);
+            }
+        }
+
         /// <summary>
         /// This agent's status file, forward-slash normalized. The path is baked
         /// into the hook commands at spawn time AND parsed back from watcher
@@ -277,7 +365,8 @@ namespace CoRhino.Panel
             Path.Combine(StatusDir, $"{port}-{agentId}").Replace('\\', '/');
 
         /// <summary>
-        /// The hook command that records a status transition. Deliberately a
+        /// The hook command that records a status transition (claude / codex;
+        /// pi's extension writes the same file directly). Deliberately a
         /// polyglot that means the same thing under cmd.exe AND sh: claude does
         /// not document which shell runs hook commands on Windows, and codex uses
         /// cmd.exe /C there — one string covers every combination. No space
@@ -453,7 +542,7 @@ namespace CoRhino.Panel
         const string WorkspaceGuideTemplateJa = """
         # CoRhino Workspace
 
-        この文書は CoRhino が起動するすべてのエージェントセッション（Claude Code / Codex）が共有する
+        この文書は CoRhino が起動するすべてのエージェントセッション（Claude Code / Codex / Pi）が共有する
         作業ディレクトリのガイドです。セッションはアクティブな .3dm の場所ではなく常にこのディレクトリで
         起動します。Rhino の操作は
         `rhino` MCP サーバ（RhinoMCP）のツール経由で行ってください。接続先はパネルの Rhino インスタンス
@@ -498,7 +587,7 @@ namespace CoRhino.Panel
         # CoRhino Workspace
 
         This guide belongs to the working directory shared by every agent
-        session CoRhino starts (Claude Code / Codex). Sessions always launch
+        session CoRhino starts (Claude Code / Codex / Pi). Sessions always launch
         here, not next to the active .3dm. Operate Rhino through the tools of the `rhino` MCP server
         (RhinoMCP); it points at the panel's Rhino instance on its dedicated
         port, so every tool call lands in that panel's Rhino.

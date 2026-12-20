@@ -5,10 +5,7 @@ import { createSkillsDrawer, type SkillsListPayload } from './skills-drawer'
 import { createSessionsDrawer, statusGlyph, type AgentStatus, type SessionsListPayload } from './sessions-drawer'
 import { createSettingsDrawer, type PanelSettingsPayload, type SettingKey } from './settings-drawer'
 import { L } from './i18n'
-
-// The CLI a tab runs — the wire enum shared with the host (createTab /
-// onTabCreated / onCliAvailability).
-type CliKind = 'claude' | 'codex'
+import { CLI_META, CLI_ORDER, toCliKind, type CliKind } from './cli-meta'
 
 // The host created an agent (tab). sessionId is the session it runs (null for
 // a codex tab until the host discovers the id and pushes onTabSession);
@@ -28,7 +25,7 @@ type TabStatusPayload = { agentId: string; sessionId: string | null; status: Age
 type TabSessionPayload = { agentId: string; sessionId: string }
 // Which CLIs resolve on PATH (probed once per panel boot; missing ones grey
 // out in the + menu).
-type CliAvailabilityPayload = { claude: boolean; codex: boolean }
+type CliAvailabilityPayload = Record<CliKind, boolean>
 // A tab's CLI didn't resolve — drive the in-pane setup view. 'missing' shows
 // the full overlay, 'installing' clears it (installer output streams in the
 // xterm), 'failed' shows a bottom banner so that output stays readable.
@@ -199,6 +196,7 @@ function boot() {
   .clibadge { font-size: 10px; }
   .clibadge.claude { color: #d0846a; }
   .clibadge.codex { color: #6f9fdf; }
+  .clibadge.pi { color: #8fbf7f; font-weight: 600; }
   .tab .clibadge { flex: 0 0 auto; }
   /* Agent status glyph (tab bar + sessions drawer). A round dot read as a
      second CLI badge (● claude), so each state gets its own glyph instead:
@@ -314,12 +312,8 @@ ${isWindowsWebView2 ? `
   // Small transient dropdown under the + button: pick which CLI the new tab
   // runs. Items grey out while their binary is missing from PATH (availability
   // arrives via onCliAvailability; claude starts enabled — it is the default
-  // CLI and has a shell fallback — codex starts disabled until proven present).
-  const CLI_META: { id: CliKind; name: string; badge: string }[] = [
-    { id: 'claude', name: 'Claude Code', badge: '●' },
-    { id: 'codex', name: 'Codex', badge: '◆' },
-  ]
-  let cliAvailability: CliAvailabilityPayload = { claude: true, codex: false }
+  // CLI and has a shell fallback — codex / pi start disabled until proven present).
+  let cliAvailability: CliAvailabilityPayload = { claude: true, codex: false, pi: false }
   let cliMenu: HTMLElement | null = null
 
   function closeCliMenu() {
@@ -334,7 +328,8 @@ ${isWindowsWebView2 ? `
     }
     const menu = document.createElement('div')
     menu.id = 'climenu'
-    for (const meta of CLI_META) {
+    for (const id of CLI_ORDER) {
+      const meta = { id, ...CLI_META[id] }
       const item = document.createElement('div')
       item.className = 'climenu-item'
       const badge = document.createElement('span')
@@ -531,7 +526,7 @@ ${isWindowsWebView2 ? `
 
   function addTab(payload: TabCreatedPayload) {
     const { agentId, sessionId, label, customName } = payload
-    const cli: CliKind = payload.cli === 'codex' ? 'codex' : 'claude'
+    const cli: CliKind = toCliKind(payload.cli)
     if (tabs.has(agentId)) {
       activateTab(agentId)
       return
@@ -607,11 +602,11 @@ ${isWindowsWebView2 ? `
   function buildTabButton(agentId: string, initialLabel: string, cli: CliKind): { tabEl: HTMLElement; labelEl: HTMLElement; statusEl: HTMLElement } {
     const el = document.createElement('div')
     el.className = 'tab'
-    // CLI badge (matches the + menu): ● claude / ◆ codex.
+    // CLI badge (matches the + menu): ● claude / ◆ codex / π pi.
     const badge = document.createElement('span')
     badge.className = `clibadge ${cli}`
-    badge.textContent = cli === 'codex' ? '◆' : '●'
-    badge.title = cli === 'codex' ? 'Codex' : 'Claude Code'
+    badge.textContent = CLI_META[cli].badge
+    badge.title = CLI_META[cli].name
     el.appendChild(badge)
     // Agent activity glyph (busy / waiting / unseen; hidden while idle),
     // driven by onTabStatus.
@@ -799,7 +794,7 @@ ${isWindowsWebView2 ? `
   function renderCliSetup(tab: Tab, payload: CliSetupPayload) {
     clearCliSetup(tab, false)
     const failed = payload.phase === 'failed'
-    const displayName = payload.cli === 'codex' ? 'Codex' : 'Claude Code'
+    const displayName = CLI_META[toCliKind(payload.cli)].name
 
     const box = document.createElement('div')
     box.className = 'clisetup-box'
@@ -814,7 +809,7 @@ ${isWindowsWebView2 ? `
       title.className = 'clisetup-title'
       const badge = document.createElement('span')
       badge.className = `clibadge ${payload.cli}`
-      badge.textContent = payload.cli === 'codex' ? '◆' : '●'
+      badge.textContent = CLI_META[toCliKind(payload.cli)].badge
       title.appendChild(badge)
       title.appendChild(document.createTextNode(L.cliMissingTitle(displayName)))
       box.appendChild(title)

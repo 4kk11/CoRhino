@@ -32,9 +32,11 @@ namespace CoRhino.Cli
                 System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Windows)
                     ? "claude.exe" : "claude"),
         };
+        public bool PinsSessionIdAtSpawn => true;            // --session-id / --resume
         public bool SupportsSkillsDrawer => true;
-        public bool SupportsSkillsReload => true;          // /plugin reload-plugins
-        public bool LoadsSkillsViaWorkspaceMount => false; // --plugin-dir ×2 (user + cc-plugin)
+        public string? SkillsReloadInput => "/plugin reload-plugins";
+        public bool UserSkillsViaWorkspaceMount => false;    // --plugin-dir ×2 (user + cc-plugin)
+        public bool BundledSkillsViaWorkspaceMount => false;
 
         // Derived deterministically from the sessionId so a resumed session gets
         // the SAME layer it created objects in — no {sessionId → layer} index to

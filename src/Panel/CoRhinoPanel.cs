@@ -291,9 +291,9 @@ namespace CoRhino.Panel
                 AgentId = agentId,
                 Cli = cli,
                 Starting = true,
-                // Claude pins its id up front (--session-id); codex generates its
-                // own — discovery fills SessionId in after launch.
-                SessionId = kind == AgentCliKind.Claude ? Guid.NewGuid().ToString() : null,
+                // Claude and pi pin their id up front (--session-id); codex
+                // generates its own — discovery fills SessionId in after launch.
+                SessionId = cli.PinsSessionIdAtSpawn ? Guid.NewGuid().ToString() : null,
                 ParentAgentId = parentAgentId,
                 RequestedPermissionMode = permissionMode,
             };
@@ -352,10 +352,23 @@ namespace CoRhino.Panel
                 _ = _webView.ExecuteScriptAsync($"window.CoRhinoPanel?.onTabCreated({encoded})"));
         }
 
-        // The wire id of a CLI ("claude" / "codex") — the protocol's enum,
+        // The wire id of a CLI ("claude" / "codex" / "pi") — the protocol's enum,
         // shared by onTabCreated / onCliAvailability / onSessionsList / createTab.
         static string CliId(AgentTab tab) => CliId(tab.Cli.Kind);
-        static string CliId(AgentCliKind kind) => kind == AgentCliKind.Codex ? "codex" : "claude";
+        static string CliId(AgentCliKind kind) => kind switch
+        {
+            AgentCliKind.Codex => "codex",
+            AgentCliKind.Pi => "pi",
+            _ => "claude",
+        };
+
+        // Inverse of CliId for inbound messages; anything unknown/absent → claude.
+        static AgentCliKind CliKindFromId(string? id) => id switch
+        {
+            "codex" => AgentCliKind.Codex,
+            "pi" => AgentCliKind.Pi,
+            _ => AgentCliKind.Claude,
+        };
 
         // Tab label priority: user-given name > the CLI's auto title (from the last
         // sessions scan) > the agent id.
@@ -364,9 +377,13 @@ namespace CoRhino.Panel
             if (!string.IsNullOrWhiteSpace(tab.CustomName)) return tab.CustomName!;
             if (tab.SessionId != null)
             {
-                var found = tab.Cli.Kind == AgentCliKind.Codex
-                    ? CodexSessionsCatalog.TryGetKnownTitle(tab.SessionId, out var title)
-                    : SessionsCatalog.TryGetKnownTitle(tab.SessionId, out title);
+                string title;
+                var found = tab.Cli.Kind switch
+                {
+                    AgentCliKind.Codex => CodexSessionsCatalog.TryGetKnownTitle(tab.SessionId, out title),
+                    AgentCliKind.Pi => PiSessionsCatalog.TryGetKnownTitle(tab.SessionId, out title),
+                    _ => SessionsCatalog.TryGetKnownTitle(tab.SessionId, out title),
+                };
                 if (found) return title;
             }
             return tab.AgentId;
@@ -914,10 +931,11 @@ namespace CoRhino.Panel
             {
                 var claude = CliResolver.Resolve(AgentCliRegistry.Claude).cliPath != null;
                 var codex = CliResolver.Resolve(AgentCliRegistry.Codex).cliPath != null;
+                var pi = CliResolver.Resolve(AgentCliRegistry.Pi).cliPath != null;
                 Application.Instance?.AsyncInvoke(() =>
                 {
                     if (!_webReady) return;
-                    var encoded = JsonSerializer.Serialize(new { claude, codex }, JsonOptions);
+                    var encoded = JsonSerializer.Serialize(new { claude, codex, pi }, JsonOptions);
                     _ = _webView.ExecuteScriptAsync($"window.CoRhinoPanel?.onCliAvailability({encoded})");
                 });
             });
@@ -1022,11 +1040,9 @@ namespace CoRhino.Panel
                         break;
 
                     case "createTab":
-                        // Optional cli field ("claude" | "codex"); absent → claude.
-                        SpawnTab(
-                            root.TryGetProperty("cli", out var cliEl) && cliEl.GetString() == "codex"
-                                ? AgentCliKind.Codex
-                                : AgentCliKind.Claude);
+                        // Optional cli field ("claude" | "codex" | "pi"); absent → claude.
+                        SpawnTab(CliKindFromId(
+                            root.TryGetProperty("cli", out var cliEl) ? cliEl.GetString() : null));
                         break;
 
                     case "closeTab":
@@ -1092,12 +1108,12 @@ namespace CoRhino.Panel
                         // load timestamp, and re-send the list so ⚠ dots clear. A
                         // plain UI-side stdin write couldn't advance the timestamp —
                         // that's why this is its own message.
-                        // Only CLIs with an in-session reload path (claude). The UI
-                        // hides ⟳ for the rest — this guard is defense in depth.
-                        if (TryGetTab(root, out var reloadTab) && reloadTab!.Cli.SupportsSkillsReload &&
+                        // Only CLIs with an in-session reload path (claude, pi). The
+                        // UI hides ⟳ for the rest — this guard is defense in depth.
+                        if (TryGetTab(root, out var reloadTab) && reloadTab!.Cli.SkillsReloadInput is { } reloadInput &&
                             reloadTab.Session.IsRunning)
                         {
-                            reloadTab.Session.Write(Encoding.UTF8.GetBytes("/plugin reload-plugins\r"));
+                            reloadTab.Session.Write(Encoding.UTF8.GetBytes(reloadInput + "\r"));
                             reloadTab.SkillsLoadedAtUtc = DateTime.UtcNow;
                             SendSkillsList(reloadTab);
                         }
@@ -1665,9 +1681,13 @@ namespace CoRhino.Panel
                     statusFile = Workspace.AgentStatusFilePath(_hostPort, t.AgentId),
                     // Codex transcripts (rollouts) live elsewhere and are out of
                     // V1's orchestration scope — null marks "not observable".
-                    transcript = t.Cli.Kind == AgentCliKind.Claude && t.SessionId != null
-                        ? SessionsCatalog.TranscriptPathFor(t.SessionId)
-                        : null,
+                    // Pi's is looked up (null until pi has created the file).
+                    transcript = t.SessionId == null ? null : t.Cli.Kind switch
+                    {
+                        AgentCliKind.Claude => SessionsCatalog.TranscriptPathFor(t.SessionId),
+                        AgentCliKind.Pi => PiSessionsCatalog.FindTranscriptPath(t.SessionId),
+                        _ => null,
+                    },
                 }).ToList();
                 var payload = new { port = _hostPort, updatedAt = DateTime.UtcNow.ToString("o"), tabs };
                 var path = Workspace.TabsManifestPath(_hostPort);
@@ -1697,16 +1717,14 @@ namespace CoRhino.Panel
         {
             if (!_webReady) return;
             IReadOnlyList<SkillInfo> skills = SkillsCatalog.Scan(tab.SkillsLoadedAtUtc);
-            // The drawer shows what THIS tab's session actually has: codex mounts
-            // both skill sources via workspace symlinks, and each source is
-            // listed only while its link really is ours and in place (creation
-            // can fail, and the user may replace an entry).
-            if (tab.Cli.LoadsSkillsViaWorkspaceMount)
-            {
-                var userOk = Workspace.CodexUserSkillsLinkActive();
-                var bundledOk = Workspace.CodexBundledSkillsLinkActive();
+            // The drawer shows what THIS tab's session actually has: a source
+            // mounted via a workspace symlink (codex: both, pi: the user store)
+            // is listed only while its link really is ours and in place
+            // (creation can fail, and the user may replace an entry).
+            var userOk = !tab.Cli.UserSkillsViaWorkspaceMount || Workspace.WorkspaceUserSkillsLinkActive();
+            var bundledOk = !tab.Cli.BundledSkillsViaWorkspaceMount || Workspace.WorkspaceBundledSkillsLinkActive();
+            if (!userOk || !bundledOk)
                 skills = skills.Where(s => s.Source == "user" ? userOk : bundledOk).ToList();
-            }
             var json = SkillsCatalog.ToJson(tab.AgentId, skills);
             _ = _webView.ExecuteScriptAsync($"window.CoRhinoPanel?.onSkillsList({json})");
         }
@@ -1747,10 +1765,11 @@ namespace CoRhino.Panel
             {
                 try
                 {
-                    // Both CLIs' catalogs, one merged list — the drawer shows a
+                    // Every CLI's catalog, one merged list — the drawer shows a
                     // single timeline with per-row CLI badges.
                     var list = SessionsCatalog.Scan()
                         .Concat(CodexSessionsCatalog.Scan())
+                        .Concat(PiSessionsCatalog.Scan())
                         .OrderByDescending(s => s.LastActivityUtc)
                         .ToList();
                     Application.Instance?.AsyncInvoke(() => SendSessionsList(list));
@@ -1857,6 +1876,11 @@ namespace CoRhino.Panel
                 cli = AgentCliRegistry.Codex;
                 transcriptPath = rolloutPath;
             }
+            else if (sessionId != null && PiSessionsCatalog.TryGetKnown(sessionId, out var piPath))
+            {
+                cli = AgentCliRegistry.Pi;
+                transcriptPath = piPath;
+            }
             else
             {
                 Log.Write($"[CoRhino] resumeSession rejected (unknown id): {sessionId ?? "<null>"}");
@@ -1921,6 +1945,27 @@ namespace CoRhino.Panel
                     if (Directory.Exists(subagentsDir)) Directory.Delete(subagentsDir, recursive: true);
                     SessionNames.Set(sessionId, null); // drop its custom name too
                     Log.Write($"[CoRhino] Deleted session {sessionId}.");
+                }
+                catch (Exception ex)
+                {
+                    Log.Write($"[CoRhino] deleteSession failed ({sessionId}): {ex.GetType().Name}: {ex.Message}");
+                }
+                RequestSessionsScan();
+            }
+            else if (PiSessionsCatalog.TryGetKnown(sessionId, out var piPath))
+            {
+                if (IsSessionBlocked(sessionId, AgentCliKind.Pi, DateTime.MinValue))
+                {
+                    Log.Write($"[CoRhino] deleteSession rejected (session live): {sessionId}");
+                    return;
+                }
+                // Pi stores one plain jsonl per session; deleting it is the
+                // documented way to remove a session.
+                try
+                {
+                    if (File.Exists(piPath)) File.Delete(piPath);
+                    SessionNames.Set(sessionId, null); // drop its custom name too
+                    Log.Write($"[CoRhino] Deleted pi session {sessionId}.");
                 }
                 catch (Exception ex)
                 {

@@ -5,6 +5,7 @@
 // model/user-authored — never innerHTML).
 
 import { L, relTime } from './i18n'
+import { CLI_META, toCliKind, type CliKind } from './cli-meta'
 
 // The agent activity states the host's status watcher reports (the
 // onTabStatus / onSessionsList wire enum). Shared with main.ts's tab glyphs.
@@ -29,7 +30,7 @@ export type SessionInfo = {
   customName: string | null
   startedAt: string // ISO-8601 UTC
   lastActivity: string // ISO-8601 UTC
-  cli: 'claude' | 'codex' // which CLI recorded it (row badge, matches tab badges)
+  cli: CliKind // which CLI recorded it (row badge, matches tab badges)
   isLive: boolean // a live tab (any panel) runs this very session
   // The live tab's activity state; null/absent when the session is live in
   // another panel (this panel can't see that tab's state — fall back to the
@@ -171,9 +172,10 @@ export function createSessionsDrawer(opts: {
     head.className = 'ss-rowhead'
     // CLI badge, same glyphs/colors as the tab bar (styles from main.ts).
     const badge = document.createElement('span')
-    badge.className = `clibadge ${session.cli === 'codex' ? 'codex' : 'claude'}`
-    badge.textContent = session.cli === 'codex' ? '◆' : '●'
-    badge.title = session.cli === 'codex' ? 'Codex' : 'Claude Code'
+    const cli = toCliKind(session.cli)
+    badge.className = `clibadge ${cli}`
+    badge.textContent = CLI_META[cli].badge
+    badge.title = CLI_META[cli].name
     head.appendChild(badge)
     if (session.spawnedBy) {
       // Agent-spawned marker, same visual slot as the CLI badge. The subline

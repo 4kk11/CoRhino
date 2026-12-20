@@ -4,7 +4,7 @@
 #
 # Why this exists: yak just zips a directory. The directory must contain the
 # EXACT set of files Rhino needs to load the plugin — the .rhp plus every runtime
-# dependency (web/ UI, cc-plugin/, the flattened native pty lib, Porta.Pty.dll,
+# dependency (web/ UI, cc-plugin/, pi-extension/, the flattened native pty lib, Porta.Pty.dll,
 # deps.json / runtimeconfig.json). That set is precisely what `dotnet build`
 # already stages in the build output dir (and copies to the plugin dir). So we
 # reuse that output verbatim instead of re-deriving the file list — matching the

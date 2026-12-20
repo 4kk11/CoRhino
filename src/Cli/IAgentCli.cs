@@ -13,7 +13,7 @@ namespace CoRhino.Cli
     /// <param name="AgentId">The tab's routing key (agent-N), also sent as X-CoRhino-Agent.</param>
     /// <param name="HostPort">This panel's RhinoMCP host port.</param>
     /// <param name="Cwd">The shared workspace dir every session runs in.</param>
-    /// <param name="SessionId">Claude: pre-generated GUID (fresh) or the resumed id.
+    /// <param name="SessionId">Claude / Pi: pre-generated GUID (fresh) or the resumed id.
     /// Codex: null on fresh spawns (the id is discovered after launch), the known id on resume.</param>
     /// <param name="Resume">True when reattaching to an existing session.</param>
     /// <param name="LayerToken">The parallel-agent Rhino layer (s-XXXXXXXX) this
@@ -55,11 +55,18 @@ namespace CoRhino.Cli
     {
         AgentCliKind Kind { get; }
 
-        /// <summary>Shown in the tab-bar "+" menu ("Claude Code", "Codex").</summary>
+        /// <summary>Shown in the tab-bar "+" menu ("Claude Code", "Codex", "Pi").</summary>
         string DisplayName { get; }
 
-        /// <summary>The executable to resolve on PATH ("claude", "codex").</summary>
+        /// <summary>The executable to resolve on PATH ("claude", "codex", "pi").</summary>
         string BinaryName { get; }
+
+        /// <summary>
+        /// Whether the panel picks the session id BEFORE launch (claude
+        /// --session-id, pi --session-id). False → the CLI mints its own id and
+        /// the adapter discovers it afterwards (codex; see DiscoverSessionIdAsync).
+        /// </summary>
+        bool PinsSessionIdAtSpawn { get; }
 
         /// <summary>
         /// The CLI's official native-installer one-liner for the current platform.
@@ -109,19 +116,27 @@ namespace CoRhino.Cli
         bool SupportsSkillsDrawer { get; }
 
         /// <summary>
-        /// Whether a running session can re-load skills in place (claude's
-        /// /plugin reload-plugins). False → skills changes reach new tabs only,
-        /// and the drawer hides its ⟳.
+        /// What to type into a running session to re-load skills in place
+        /// (claude: "/plugin reload-plugins", pi: "/reload"), without the
+        /// trailing CR. Null → no in-session reload: skills changes reach new
+        /// tabs only, and the drawer hides its ⟳.
         /// </summary>
-        bool SupportsSkillsReload { get; }
+        string? SkillsReloadInput { get; }
 
         /// <summary>
-        /// Whether skills reach this CLI's sessions through the workspace
-        /// symlinks (codex: .agents/skills + .codex/skills) instead of launch
-        /// flags (claude: --plugin-dir). Mounted skills are only listed while
-        /// their link is verifiably in place — the drawer must not show skills
-        /// the session doesn't actually have (see SendSkillsList).
+        /// Whether the USER skill store reaches this CLI's sessions through the
+        /// workspace symlink &lt;workspace&gt;/.agents/skills (codex, pi) instead of
+        /// a launch flag (claude: --plugin-dir). Mounted skills are only listed
+        /// while their link is verifiably in place — the drawer must not show
+        /// skills the session doesn't actually have (see SendSkillsList).
         /// </summary>
-        bool LoadsSkillsViaWorkspaceMount { get; }
+        bool UserSkillsViaWorkspaceMount { get; }
+
+        /// <summary>
+        /// Same as UserSkillsViaWorkspaceMount, for the bundled cc-plugin skills
+        /// (codex: &lt;workspace&gt;/.codex/skills). Claude and pi load them via a
+        /// launch flag (--plugin-dir / --skill).
+        /// </summary>
+        bool BundledSkillsViaWorkspaceMount { get; }
     }
 }

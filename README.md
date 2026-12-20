@@ -8,7 +8,7 @@
   English | <a href="README.ja.md">日本語</a>
 </p>
 
-A Rhino plugin (Rhino 8 and Rhino 9 Beta) that **docks an AI coding agent into Rhino**. Agents (Claude Code / Codex CLI, selectable per tab) live in a side panel and operate the very Rhino instance they are docked in.
+A Rhino plugin (Rhino 8 and Rhino 9 Beta) that **docks an AI coding agent into Rhino**. Agents (Claude Code / Codex CLI / Pi, selectable per tab) live in a side panel and operate the very Rhino instance they are docked in.
 
 The goal is that non-engineers can use it by just opening the panel — no `MCPConnect`, no config-file pasting, no manual MCP setup. All Rhino tools/agents live in the official [Rhino-MCP-Platform](https://github.com/mcneel/RhinoMCP); CoRhino only provides the **panel UX, launch wiring, and onboarding** (it ships no tools of its own).
 
@@ -23,7 +23,7 @@ https://github.com/user-attachments/assets/661a35e1-c61b-4d1d-92d9-56ed656b872f
 Rhino process
 ├── CoRhino plugin (.rhp)
 │    └── side panel = WebView + xterm.js tabs
-│         └── each tab runs an agent CLI (claude / codex) via PTY
+│         └── each tab runs an agent CLI (claude / codex / pi) via PTY
 │              └── MCP over direct HTTP → http://localhost:<port>/
 └── Rhino-MCP-Platform plugin (.rhp)
      └── MCP host serving Rhino tools at http://localhost:<port>/
@@ -31,7 +31,7 @@ Rhino process
 
 - Each panel gets its **own port** (base 10500), so with multiple documents each panel controls its own Rhino.
 - Agents connect to the Rhino-MCP-Platform host via **direct HTTP** — no node router in between.
-- Agent sessions are **isolated**: per-tab MCP config is injected at launch; your `~/.claude` and `~/.codex` stay untouched (no re-login needed).
+- Agent sessions are **isolated**: per-tab MCP config is injected at launch; your `~/.claude`, `~/.codex`, and `~/.pi` stay untouched (no re-login needed).
 
 ## Requirements
 
@@ -41,6 +41,9 @@ Rhino process
   - If missing, the tab shows a setup view that runs the official installer with one click
 - (Optional) **[Codex CLI](https://developers.openai.com/codex/cli)** (`codex`) **0.142 or later** — enables codex tabs in the "+" menu; grayed out if absent, with no effect on claude tabs
   - Older versions fail to launch codex tabs (unknown hook flags) — fix with `codex update`
+- (Optional) **[Pi](https://pi.dev)** (`pi`, verified with 1.10) — enables pi tabs in the "+" menu; grayed out if absent
+  - pi tabs use the provider/model you already set up in pi (`~/.pi/agent`); your own pi extensions and global skills load as usual
+  - The Rhino server appears as `corhino` (tools `mcp__corhino__*`), not `rhino` — see [pi tabs](#pi-tabs)
 - **Rhino-MCP-Platform** (yak package) — if missing, the panel detects it and handles consent → install → restart guidance automatically
 
 ## Installation
@@ -67,21 +70,21 @@ The panel UI, dialogs, and generated templates follow Rhino's language setting (
 
 ### Parallel agents (tabs)
 
-"+" on the tab bar launches another agent (claude / codex, mixable) against the **same Rhino document**. Each tab is an independent session with a dedicated layer prefix (`s-XXXXXXXX/`): agents write only under their own layer and treat other layers as read-only, so parallel work (e.g. one generating geometry, one analyzing) rarely collides. "×" on a tab terminates just that agent.
+"+" on the tab bar launches another agent against the **same Rhino document** (claude / codex / pi, mixable). Each tab is an independent session with a dedicated layer prefix (`s-XXXXXXXX/`): agents write only under their own layer and treat other layers as read-only, so parallel work (e.g. one generating geometry, one analyzing) rarely collides. "×" on a tab terminates just that agent.
 
-Status glyphs next to the CLI badge (● claude / ◆ codex) show each tab's state without opening it: `✻` (amber, spinning) = working, `‼` (red, blinking) = **waiting for approval**, `✓` (green) = finished while inactive, unread; nothing when idle.
+Status glyphs next to the CLI badge (● claude / ◆ codex / π pi) show each tab's state without opening it: `✻` (amber, spinning) = working, `‼` (red, blinking) = **waiting for approval**, `✓` (green) = finished while inactive, unread; nothing when idle.
 
 > Note: layer separation is a **convention** enforced via CLAUDE.md / AGENTS.md, not by the host. Touching the same object across layers can still conflict logically, and agents don't see each other's changes in real time.
 
 ### Session management (🕘)
 
-Conversations are auto-saved by the CLI. The 🕘 drawer lists past sessions (auto-titled, timestamped) for one-click resume, renaming (double-click the tab label, or ✎), and deletion (🗑, press twice to confirm). All sessions share the same workspace (`~/.corhino/workspace/`), so history survives Rhino restarts. claude and codex sessions appear in one timeline with CLI badges and resume in the matching CLI.
+Conversations are auto-saved by the CLI. The 🕘 drawer lists past sessions (auto-titled, timestamped) for one-click resume, renaming (double-click the tab label, or ✎), and deletion (🗑, press twice to confirm). All sessions share the same workspace (`~/.corhino/workspace/`), so history survives Rhino restarts. claude, codex, and pi sessions appear in one timeline with CLI badges and resume in the matching CLI.
 
 ### Custom skills (⚡)
 
-Your own skills live in `~/.corhino/skills/` (a skeleton is seeded on first launch, with a README explaining the format) and load into every session of **both CLIs**. Ask the in-panel Claude "turn what we just did into a skill" and the bundled `save-rhino-skill` meta-skill writes `skills/<name>/SKILL.md` for you (writing it by hand also works).
+Your own skills live in `~/.corhino/skills/` (a skeleton is seeded on first launch, with a README explaining the format) and load into every session of **every CLI**. Ask the in-panel Claude "turn what we just did into a skill" and the bundled `save-rhino-skill` meta-skill writes `skills/<name>/SKILL.md` for you (writing it by hand also works).
 
-The ⚡ drawer lists all skills (custom/bundled badges, descriptions) next to the terminal. Newly saved skills appear live; ⚠ marks those not yet active in a session — claude tabs reload them with the ⟳ button in the header, codex tabs pick them up from the next tab (running codex sessions can't reload).
+The ⚡ drawer lists all skills (custom/bundled badges, descriptions) next to the terminal. Newly saved skills appear live; ⚠ marks those not yet active in a session — claude and pi tabs reload them with the ⟳ button in the header (it types `/plugin reload-plugins` / `/reload`), codex tabs pick them up from the next tab (running codex sessions can't reload).
 
 ### Agent orchestration
 
@@ -100,7 +103,7 @@ The ⚙ drawer holds the panel's user settings, saved to `~/.corhino/settings.js
 **Sandbox** (default OFF). When ON, agent shell commands run OS-sandboxed with file writes confined to `~/.corhino`; legitimate operations outside just fall back to the normal approval flow. **Rhino model operations via MCP are unaffected** — the model is still protected by the layer convention and Undo.
 
 - **macOS only** (uses Claude Code's built-in Seatbelt sandbox; the toggle is disabled on Windows)
-- **Claude Code tabs only** — codex tabs are always sandboxed by design (`workspace-write`, paired with no approval prompts) and are not affected by this toggle
+- **Claude Code tabs only** — codex tabs are always sandboxed by design (`workspace-write`, paired with no approval prompts) and are not affected by this toggle; pi has no sandbox, so pi tabs always run unsandboxed
 
 **Codex network** (default OFF). Codex tabs are always sandboxed, and that sandbox blocks the network. Turning this ON passes `sandbox_workspace_write.network_access=true` so commands in codex tabs can reach the network.
 
@@ -124,7 +127,17 @@ Claude Code tabs are launched with `--strict-mcp-config`, so your global/project
 
 - Merged next to the built-in `rhino` server; a `rhino` entry is ignored
 - Applies to **new tabs** only; OAuth servers are authenticated per tab via `/mcp`
-- **Claude Code tabs only** (not applied to codex tabs)
+- **Claude Code and pi tabs** (not applied to codex tabs). In pi tabs the servers are registered for the session under their own names; a name that also exists in your `~/.pi/agent/mcp.json` stays disabled (see [pi tabs](#pi-tabs))
+
+### pi tabs
+
+pi has no `--strict-mcp-config`, so a pi tab is isolated in three parts (nothing is written under `~/.pi`):
+
+1. The bundled extension (`pi-extension/corhino.ts`, loaded with `-e`) registers this tab's Rhino server for the session only — under the name **`corhino`**, because a server defined in any `mcp.json` wins over a registered one with the same name. It also writes the tab's busy / waiting / idle status.
+2. `~/.corhino/workspace/.pi/mcp.json` is **rewritten by CoRhino on every pi launch** and disables every server in your `~/.pi/agent/mcp.json` (`"enabled": false`). Don't edit it by hand. Servers that your own pi extensions register are not covered.
+3. `-a` trusts the CoRhino workspace for that run only, so pi reads (2) and mounts `.agents/skills` (your `~/.corhino/skills`) without asking.
+
+Sessions are stored where pi would put them for the workspace (`~/.pi/agent/sessions/--<workspace path>--/`, passed explicitly with `--session-dir`), so `pi -r` in the workspace sees them too. pi itself never asks before running a tool, so `‼` (waiting) appears only for extension dialogs.
 
 ## For developers
 
@@ -169,10 +182,11 @@ The panel then loads the dev server URL instead of the on-disk `web/index.html`.
 ```
 src/            C# Rhino plugin
 ├── Panel/      panel orchestrator, drawers, orchestration protocol, workspace/settings persistence
-├── Cli/        CLI adapter layer (IAgentCli / ClaudeCli / CodexCli — args, isolation, ID discovery)
+├── Cli/        CLI adapter layer (IAgentCli / ClaudeCli / CodexCli / PiCli — args, isolation, ID discovery)
 ├── Pty/        PTY sessions (Porta.Pty) + CLI resolution
 └── Commands/   the "CoRhino" command (opens the panel)
 cc-plugin/      bundled Claude Code plugin (save-rhino-skill / orchestrate-agents)
+pi-extension/   bundled pi extension (Rhino MCP registration + tab status for pi tabs)
 ui/             panel UI (TypeScript + xterm.js, vite)
 yak/            package manifest.yml + icon
 build-yak.sh    assembles the .yak package

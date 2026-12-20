@@ -60,9 +60,11 @@ namespace CoRhino.Cli
         // bundled cc-plugin on .codex/skills — the same files claude loads via
         // --plugin-dir. No in-session reload though: skills are injected once
         // at session start, so changes land in new tabs only.
+        public bool PinsSessionIdAtSpawn => false; // discovered from the rollout store (D15)
         public bool SupportsSkillsDrawer => true;
-        public bool SupportsSkillsReload => false;
-        public bool LoadsSkillsViaWorkspaceMount => true;
+        public string? SkillsReloadInput => null;
+        public bool UserSkillsViaWorkspaceMount => true;
+        public bool BundledSkillsViaWorkspaceMount => true;
 
         // Fresh spawns (sessionId null) mint a token — the id to derive from
         // doesn't exist yet; the {id → token} pair is persisted by the panel

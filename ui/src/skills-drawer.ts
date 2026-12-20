@@ -5,6 +5,7 @@
 // (names/descriptions are user-authored — never innerHTML).
 
 import { L } from './i18n'
+import type { CliKind } from './cli-meta'
 
 export type SkillInfo = {
   name: string
@@ -35,7 +36,7 @@ export function createSkillsDrawer(opts: {
   reloadSkills: (agentId: string) => void
   getActiveAgentId: () => string | null
   /** The active tab's CLI: drives ⟳ visibility (codex has no in-session reload). */
-  getActiveCli: () => 'claude' | 'codex' | null
+  getActiveCli: () => CliKind | null
   /** Called after open/close so main.ts can refit and enforce exclusivity. */
   onToggled: (open: boolean) => void
 }): SkillsDrawer {
